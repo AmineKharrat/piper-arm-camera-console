@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Piper robot + Percipio camera — run locally on this Linux PC.  Usage: ./piper <cmd>
+WS="$HOME/piper_ws"; BIN="$HOME/camport4/sample/build/bin"
+CAM_MAC=<YOUR-CAMERA-MAC>; CAM_IP=192.168.7.10
+usage(){ cat <<EOF
+piper — robot + camera control (run from ~/piper_ws)
+
+ROBOT (CAN bus can0 @1Mbit):
+  ./piper status         show can0 + camera link/reachability
+  ./piper read           joint angles (read-only)
+  ./piper sniff          confirm the arm is streaming CAN frames
+  ./piper home [spd%]    MOVE arm to zero pose (default 15%) -- clears area first
+  ./piper can-up         bring can0 up (if down)
+
+CAMERA (Percipio GM461 on enp2s0 / 192.168.7.x):
+  ./piper cam-discover   find the camera at any IP
+  ./piper cam-ip         (re)force camera to $CAM_IP  [run after each camera power-on]
+  ./piper cam-snap       capture a frame -> /tmp/cam_*.png   [writes /tmp/cam_*.png]
+EOF
+}
+case "$1" in
+  status)
+    echo "-- robot --"; ip -br link show can0
+    echo "-- camera --"; ip -br addr show enp2s0
+    if ping -c1 -W1 $CAM_IP >/dev/null 2>&1; then echo "camera $CAM_IP: reachable"
+    else echo "camera $CAM_IP: NOT reachable  (run: ./piper cam-ip)"; fi ;;
+  read)  python3 "$WS/robot/read_state.py" ;;
+  sniff) python3 "$WS/robot/sniff.py" ;;
+  home)
+    echo "!! Arm will MOVE to zero at ${2:-15}% -- clear workspace, hand on e-stop."
+    read -p "type 'go' to proceed: " a; [ "$a" = go ] && python3 "$WS/robot/home_zero.py" "${2:-15}" || echo aborted ;;
+  can-up) sudo -n ip link set can0 up type can bitrate 1000000; ip -br link show can0 ;;
+  cam-discover) python3 "$WS/camera/gvcp_discover.py" ;;
+  cam-ip) bash "$WS/camera/cam_force_ip.sh" ;;
+  cam-snap) "$BIN/FetchHeadless" -ip $CAM_IP; ls -l /tmp/cam_*.png 2>/dev/null ;;
+  *) usage ;;
+esac

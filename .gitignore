@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Compiled camera grabber — build per-machine against camport4 (see README)
+camera/cam_grab
+*.o
+
+# Runtime camera frames
+cam_*.png
+
+# OS / editor
+.DS_Store
+*.swp

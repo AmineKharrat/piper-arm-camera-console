@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Piper Console</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Piper&nbsp;Console <span class="sub">AgileX 6-DOF + Percipio depth</span></h1>
+    <div class="status-cluster">
+      <span id="conn" class="pill pill-bad">link…</span>
+      <span id="enState" class="pill pill-bad">DISABLED</span>
+      <span id="mode" class="pill pill-mode">idle</span>
+    </div>
+    <button id="estop" class="estop" title="Emergency stop — halts all motion">E-STOP</button>
+  </header>
+
+  <div id="estopBanner" class="banner hidden">
+    ⚠ E-STOP engaged — motion halted. Clear the area, then press <b>Enable</b> to recover.
+  </div>
+  <div id="errBanner" class="banner banner-warn hidden"></div>
+
+  <main>
+    <!-- ------------------------------------------------------- joints + jog -->
+    <section class="card joints">
+      <div class="card-head">
+        <h2>Joints</h2>
+        <div class="speed">
+          <label for="speed">Speed <output id="speedVal">15</output>%</label>
+          <input id="speed" type="range" min="1" max="30" value="15" />
+        </div>
+      </div>
+      <p class="hint">Hold a <b>–/+</b> button to move (dead-man); release to stop. Targets clamp to joint limits.</p>
+      <div id="jointRows"></div>
+    </section>
+
+    <!-- ------------------------------------------------------- controls + gripper + camera -->
+    <div class="col">
+      <section class="card camera">
+        <h2>Camera <span id="camState" class="pill pill-bad">offline</span></h2>
+        <div class="cam-grid">
+          <figure>
+            <div class="cam-frame"><img id="camColor" alt="color" /><div class="cam-ph">color — awaiting<br/>camera firmware fix</div></div>
+            <figcaption>Color</figcaption>
+          </figure>
+          <figure>
+            <div class="cam-frame"><img id="camDepth" alt="depth" /><div class="cam-ph">depth — awaiting<br/>camera firmware fix</div></div>
+            <figcaption>Depth</figcaption>
+          </figure>
+        </div>
+        <p class="hint">Live frames appear here automatically once the grabber writes
+          <code>/tmp/cam_*.png</code> (camera capture is currently blocked — placeholder shown).</p>
+      </section>
+
+      <section class="card controls">
+        <h2>Arm</h2>
+        <div class="btn-row">
+          <button id="enable" class="btn btn-go">Enable</button>
+          <button id="disable" class="btn btn-warn">Disable</button>
+        </div>
+        <button id="home" class="btn btn-home" disabled>Home (move to zero)</button>
+        <button id="animate" class="btn btn-anim" disabled>Wave / Animate</button>
+        <button id="animateBig" class="btn btn-anim" disabled>Dance (big motion)</button>
+        <button id="animateLoop" class="btn btn-anim" disabled>Loop Dance ∞</button>
+        <p class="hint">Enable required before any motion. Disable lets the arm go limp — it
+          <b>drops under gravity</b> if raised. Home is a large motion. <b>Wave</b> = small ~10&nbsp;s
+          wiggle near the current pose; <b>Dance</b> = bigger ~15&nbsp;s motion (wide base sweep +
+          shoulder/elbow — <b>needs clearance</b>). <b>Loop Dance</b> repeats until you press Stop
+          (it also auto-stops if this page closes). Tap a button again or E-STOP to stop.</p>
+
+        <h2 class="mt">Gripper</h2>
+        <div class="gripper">
+          <input id="gripper" type="range" min="0" max="100" value="0" disabled />
+          <div class="btn-row">
+            <button id="gripOpen" class="btn" disabled>Open</button>
+            <button id="gripClose" class="btn" disabled>Close</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <span id="footState">—</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
