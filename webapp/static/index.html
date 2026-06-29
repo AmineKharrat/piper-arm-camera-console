@@ -38,6 +38,13 @@
 
     <!-- ------------------------------------------------------- controls + gripper + camera -->
     <div class="col">
+      <section id="simCard" class="card sim hidden">
+        <h2>Simulation <span class="pill pill-good">MuJoCo</span></h2>
+        <div class="sim-frame"><img id="simView" alt="simulated Piper" /></div>
+        <p class="hint">Live MuJoCo render — <b>no hardware connected</b>. The controls below drive
+          this simulated AgileX Piper exactly as they will the real arm.</p>
+      </section>
+
       <section class="card camera">
         <h2>Camera <span id="camState" class="pill pill-bad">offline</span></h2>
         <div class="cam-grid">

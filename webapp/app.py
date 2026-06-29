@@ -135,6 +135,19 @@ def api_gripper():
 
 
 # ----------------------------------------------------------------------------- camera API
+# ----------------------------------------------------------------------------- sim API
+@app.route("/api/sim.jpg")
+def api_sim():
+    """Latest offscreen MuJoCo render (SIM mode only). Served as JPEG, like the camera."""
+    frame = getattr(robot.piper, "latest_frame", lambda: None)()
+    if not frame:
+        return ("no frame", 404)
+    resp = app.response_class(frame, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+
+# ----------------------------------------------------------------------------- camera API
 @app.route("/api/camera/<which>.png")
 def api_camera(which):
     path = camera.path_for(which)

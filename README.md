@@ -84,6 +84,33 @@ Stop with **Ctrl-C**.
 
 ---
 
+## Simulation (no hardware) — MuJoCo
+
+Don't have the arm yet? Run the **exact same web console** against a MuJoCo physics sim — the
+robot is replaced by [`webapp/sim_piper.py`](webapp/sim_piper.py), a drop-in stand-in for the
+`piper_sdk` interface, so `app.py`, `robot.py` (50 Hz control loop + dead-man) and the browser UI
+are all unchanged. The official AgileX Piper model (MuJoCo Menagerie) ships in
+[`webapp/sim_model/`](webapp/sim_model/).
+
+```bash
+# one-time: a venv with the sim deps
+python3 -m venv .venv && .venv/bin/pip install mujoco flask numpy pillow
+
+cd webapp
+./start_sim.sh                 # headless — the arm is rendered into a "Simulation" panel in the browser
+SIM_VIEWER=1 ./start_sim.sh    # also open a native interactive MuJoCo window on this PC's display
+```
+
+Open `http://<this-pc-ip>:8080`. A **Simulation** panel shows the live MuJoCo render; **Enable →
+jog / Home / Wave / Dance / gripper / speed / E-STOP** all drive the simulated arm exactly as they
+will the real one. Wire units, latched-setpoint hold, and the speed cap all match the hardware.
+
+> Equivalent to: `SIM=1 ./start.sh` (no `can0`, no camera needed). The model's bodies use
+> `gravcomp=1`, so a disabled/estopped sim arm **holds** its pose instead of dropping — steadier
+> for a desk test; the real arm still drops on Disable, which the UI warns about.
+
+---
+
 ## Configuration (environment variables)
 
 | var          | default        | meaning |
@@ -103,7 +130,10 @@ webapp/        Flask app — the web console
   app.py         REST API + serves the static UI (binds 0.0.0.0)
   robot.py       RobotController: sole piper_sdk owner, 50 Hz control loop + dead-man
   camera.py      frame provider (serves /tmp PNGs) + supervises cam_grab
-  start.sh       one-command launcher
+  sim_piper.py   MuJoCo stand-in for piper_sdk — runs the console with NO hardware (SIM=1)
+  sim_model/     AgileX Piper MJCF (MuJoCo Menagerie) used by the sim
+  start.sh       one-command launcher (real arm)
+  start_sim.sh   one-command launcher (MuJoCo simulation)
   static/        index.html · style.css · app.js  (single page, no build step)
   README.md      webapp details + safety model + API reference
 camera/

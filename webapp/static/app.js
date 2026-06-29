@@ -6,6 +6,7 @@
 const JOG_TICK_MS = 120;     // resend cadence while a jog button is held (< server dead-man)
 const POLL_MS = 100;         // 10 Hz telemetry
 const CAM_MS = 500;          // camera frame refresh
+const SIM_MS = 100;          // MuJoCo sim render refresh (10 Hz)
 
 const $ = (id) => document.getElementById(id);
 const NJ = 6;
@@ -148,6 +149,9 @@ function render(s) {
   sp.max = s.speed_cap; sp.min = s.speed_min;
   if (document.activeElement !== sp) { sp.value = s.speed_pct; $("speedVal").textContent = s.speed_pct; }
 
+  // sim view (MuJoCo) — panel only appears when the backend is running in SIM mode
+  $("simCard").classList.toggle("hidden", !s.sim);
+
   // camera availability
   if (s.camera) updateCam(s.camera);
 
@@ -180,6 +184,10 @@ function updateCam(cam) {
 function toggleCam(imgId, on) {
   const frame = $(imgId).closest(".cam-frame");
   frame.classList.toggle("live", !!on);
+}
+function refreshSim() {
+  if (!st || !st.sim) return;
+  $("simView").src = "/api/sim.jpg?t=" + Date.now();
 }
 function refreshCam() {
   if (!st || !st.camera) return;
@@ -236,6 +244,7 @@ function init() {
   poll();
   setInterval(poll, POLL_MS);
   setInterval(refreshCam, CAM_MS);
+  setInterval(refreshSim, SIM_MS);
 }
 
 document.addEventListener("DOMContentLoaded", init);

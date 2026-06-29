@@ -22,10 +22,17 @@ Dead-man / watchdog:
     more than JOG_LEAD_DEG.
 """
 import math
+import os
 import threading
 import time
 
-from piper_sdk import C_PiperInterface_V2
+# SIM=1 swaps the real CAN/piper_sdk arm for a MuJoCo simulation (see sim_piper.py) so the
+# whole console runs with no hardware. The rest of this file is identical either way.
+SIM = os.environ.get("SIM") == "1"
+if SIM:
+    from sim_piper import C_PiperInterface_V2
+else:
+    from piper_sdk import C_PiperInterface_V2
 
 # --- joint software limits (radians) — mirrors piper_sdk's own clamp table so the UI
 #     slider ranges match what start_sdk_joint_limit=True will enforce on the wire. ---
@@ -459,6 +466,7 @@ class RobotController(object):
         with self._lock:
             self._last_state_poll = time.monotonic()   # heartbeat for the looping-animation dead-man
             return {
+                "sim": SIM,
                 "connected": self.connected,
                 "enabled": self.enabled,
                 "estopped": self.estopped,
