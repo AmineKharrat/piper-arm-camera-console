@@ -12,6 +12,8 @@
 // Usage: cam_grab [-ip 192.168.7.10] [-out /tmp] [-n 10] [-loop] [-period 0.0]
 //   default: single-shot, grab N frames (lets exposure settle), save, exit.
 //   -loop:   stay open and refresh the PNGs continuously until killed.
+//   -period: min seconds between depth/IR saves in loop mode; color is always
+//            saved every frame (the face tracker needs the full frame rate).
 
 #include "TYApi.h"
 #include "TYImageProc.h"
@@ -101,27 +103,34 @@ static cv::Mat decode_to_mat(const TY_IMAGE_DATA& img) {
 
 static bool g_color = false, g_depth = false, g_ir = false;
 
+// Write via tmp+rename so readers polling the file (face tracker at 15 Hz, the web UI)
+// never see a partially written PNG.
+static void imwrite_atomic(const std::string& path, const cv::Mat& m) {
+    std::string tmp = path + ".tmp.png";
+    if (cv::imwrite(tmp, m)) std::rename(tmp.c_str(), path.c_str());
+}
+
 static void save_image(const TY_IMAGE_DATA& img, const std::string& out) {
     cv::Mat m = decode_to_mat(img);
     if (m.empty()) return;
     switch (img.componentID) {
         case TY_COMPONENT_RGB_CAM:
-            cv::imwrite(out + "/cam_color.png", m);
+            imwrite_atomic(out + "/cam_color.png", m);
             g_color = true;
             break;
         case TY_COMPONENT_IR_CAM_LEFT:
-            cv::imwrite(out + "/cam_ir.png", m);
+            imwrite_atomic(out + "/cam_ir.png", m);
             g_ir = true;
             break;
         case TY_COMPONENT_DEPTH_CAM: {
-            cv::imwrite(out + "/cam_depth_raw.png", m);   // 16-bit, depth in mm * scale_unit
+            imwrite_atomic(out + "/cam_depth_raw.png", m);   // 16-bit, depth in mm * scale_unit
             cv::Mat mask = (m > 0), d8, dc;
             double mn = 0, mx = 0;
             cv::minMaxLoc(m, &mn, &mx, NULL, NULL, mask);
             m.convertTo(d8, CV_8U, mx > 0 ? 255.0 / mx : 1.0);
             cv::applyColorMap(d8, dc, cv::COLORMAP_JET);
             dc.setTo(cv::Scalar(0, 0, 0), ~mask);          // invalid pixels -> black
-            cv::imwrite(out + "/cam_depth_color.png", dc);
+            imwrite_atomic(out + "/cam_depth_color.png", dc);
             g_depth = true;
             break;
         }
@@ -232,12 +241,15 @@ int main(int argc, char* argv[]) {
             continue;
         }
         double now = (double)cv::getTickCount() / cv::getTickFrequency();
+        // -period throttles only the heavy depth/IR PNG encodes; color is saved on EVERY
+        // fetched frame — the face tracker needs the full camera frame rate.
         bool do_save = !loop || period <= 0 || (now - last_save) >= period;
-        if (do_save) {
-            for (int i = 0; i < frame.validCount; i++) {
-                if (frame.image[i].status != TY_STATUS_OK) continue;
+        for (int i = 0; i < frame.validCount; i++) {
+            if (frame.image[i].status != TY_STATUS_OK) continue;
+            if (do_save || frame.image[i].componentID == TY_COMPONENT_RGB_CAM)
                 save_image(frame.image[i], out);
-            }
+        }
+        if (do_save) {
             last_save = now;
             saved++;
         }

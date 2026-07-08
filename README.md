@@ -56,7 +56,7 @@ cd ~/piper_ws/camera
 g++ -O2 -std=c++14 cam_grab.cpp -o cam_grab \
     -I"$CAMPORT4/include" \
     $(pkg-config --cflags opencv 2>/dev/null || pkg-config --cflags opencv4) \
-    -L"$CAMPORT4/lib/linux/lib_x64" -ltycam \
+    -L"$CAMPORT4/lib/linux/lib_x64" -ltycam -ltyimgproc \
     $(pkg-config --libs opencv 2>/dev/null || pkg-config --libs opencv4) \
     -lpthread
 ./cam_grab -ip 192.168.7.10 -n 10   # quick test: writes /tmp/cam_color.png, cam_depth_color.png
@@ -93,8 +93,8 @@ are all unchanged. The official AgileX Piper model (MuJoCo Menagerie) ships in
 [`webapp/sim_model/`](webapp/sim_model/).
 
 ```bash
-# one-time: a venv with the sim deps
-python3 -m venv .venv && .venv/bin/pip install mujoco flask numpy pillow
+# one-time: a venv with the sim deps (opencv is for the "follow the person" face detector)
+python3 -m venv .venv && .venv/bin/pip install mujoco flask numpy pillow opencv-python-headless
 
 cd webapp
 ./start_sim.sh                 # headless — the arm is rendered into a "Simulation" panel in the browser
@@ -108,6 +108,57 @@ will the real one. Wire units, latched-setpoint hold, and the speed cap all matc
 > Equivalent to: `SIM=1 ./start.sh` (no `can0`, no camera needed). The model's bodies use
 > `gravcomp=1`, so a disabled/estopped sim arm **holds** its pose instead of dropping — steadier
 > for a desk test; the real arm still drops on Disable, which the UI warns about.
+
+---
+
+## Follow the person (eye-in-hand visual servoing)
+
+A **Follow person** task: the wrist camera finds a face and the arm keeps itself pointed at it.
+Enable, click **Follow person**, and the arm drives to a look-out pose, locks onto the face, and
+keeps it on the crosshair as the person moves. Runs in the MuJoCo sim today; the **same pipeline**
+runs on the real arm once the Percipio is mounted eye-in-hand.
+
+**How it works** (image-based visual servoing — pixel-space, no camera calibration):
+
+```
+ wrist camera ─▶ OpenCV Haar face detector ─▶ face pixel centroid ─▶ P-servo ─▶ J1 (pan) + J5 (tilt)
+ (sim: MuJoCo render            (vision.py)        (cx, cy)          (robot.py        drive face to
+  REAL: Percipio /tmp PNG)                                          follow mode)      frame centre
+```
+
+- **Detector** — [`webapp/vision.py`](webapp/vision.py): one background thread runs an OpenCV Haar
+  cascade on the latest frame and publishes the largest face's pixel centroid. The frame *source* is
+  the only thing that differs sim vs. real, so the detector + servo are a true rehearsal for hardware.
+- **Servo** — [`webapp/robot.py`](webapp/robot.py) `follow` mode: proportional control on the
+  normalised image error drives **J1** (horizontal pan) and **J5** (wrist tilt). Joint→image signs and
+  the tilt joint were measured in sim (J1: ~8 px/°, decoupled; J5: ~8 px/° vertical, decoupled).
+- **Sim target** — [`webapp/sim_model/scene.xml`](webapp/sim_model/scene.xml) adds a mocap "person":
+  a photographic face on a billboard that [`sim_piper.py`](webapp/sim_piper.py) strolls left/right and
+  bobs, plus a `<camera name="wrist">` on link6 ([`piper.xml`](webapp/sim_model/piper.xml)). Swap the
+  face by replacing `webapp/sim_model/assets/face.png`.
+- **UI** — an **Onboard camera** panel shows the wrist view with the detected-face box + crosshair
+  (`/api/onboard.jpg`); the **Follow person** button toggles the mode (`POST /api/follow`).
+
+**Run (sim):** `./start_sim.sh` → **Enable** → **Follow person**. Needs OpenCV
+(`opencv-python-headless`, auto-installed by `start_sim.sh`).
+
+**Safety** — follow obeys the same model as the rest of the console: 30 % server-side speed cap, each
+control step bounded (`FOLLOW_LEAD_DEG`), targets clamped to joint limits, **re-acquires** instead of
+wandering when the face is lost, and stops on **E-STOP / Disable** or if the browser stops polling.
+
+**On real hardware** (not yet tested — no arm on hand). The code path is wired
+(`_percipio_source` reads `/tmp/cam_color.png`); to bring it up:
+1. Mount the Percipio **eye-in-hand** on the wrist, matching the sim camera. If the mounting differs,
+   re-tune `FOLLOW_TILT_JOINT` and `FOLLOW_SIGN_*` with the same dcx/dcy sweep
+   used in sim (perturb each joint ±5°, see which way the face moves in the image).
+2. Point the arm roughly at the person **before** starting follow: acquisition holds the pose the
+   arm is in when follow starts and only sweeps J1 by ±`FOLLOW_SEARCH_DEG` around it — it never
+   drives off to a fixed pose. (`cam_grab` saves color at the full camera frame rate; `CAM_PERIOD`
+   only throttles the depth PNGs.)
+
+**Tuning knobs** (`webapp/robot.py`): `FOLLOW_KP_YAW`/`FOLLOW_KP_TILT` (gain), `FOLLOW_DEADBAND`
+(anti-jitter), `FOLLOW_LEAD_DEG` (max step/tick), `FOLLOW_LOSS` (re-acquire timeout),
+`FOLLOW_SEARCH_DEG`/`FOLLOW_SEARCH_HZ` (acquire sweep around the start pose).
 
 ---
 
@@ -130,8 +181,9 @@ webapp/        Flask app — the web console
   app.py         REST API + serves the static UI (binds 0.0.0.0)
   robot.py       RobotController: sole piper_sdk owner, 50 Hz control loop + dead-man
   camera.py      frame provider (serves /tmp PNGs) + supervises cam_grab
+  vision.py      OpenCV face detector for "follow the person" (sim wrist-cam OR Percipio frame)
   sim_piper.py   MuJoCo stand-in for piper_sdk — runs the console with NO hardware (SIM=1)
-  sim_model/     AgileX Piper MJCF (MuJoCo Menagerie) used by the sim
+  sim_model/     AgileX Piper MJCF (MuJoCo Menagerie) used by the sim; + wrist cam, person, face.png
   start.sh       one-command launcher (real arm)
   start_sim.sh   one-command launcher (MuJoCo simulation)
   static/        index.html · style.css · app.js  (single page, no build step)

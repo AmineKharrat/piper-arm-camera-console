@@ -45,6 +45,13 @@
           this simulated AgileX Piper exactly as they will the real arm.</p>
       </section>
 
+      <section id="onboardCard" class="card sim hidden">
+        <h2>Onboard camera <span id="faceState" class="pill pill-bad">no face</span></h2>
+        <div class="sim-frame"><img id="onboardView" alt="eye-in-hand view" /></div>
+        <p class="hint">Eye-in-hand (wrist) view the robot servos on. <b>Green box</b> = detected
+          face; <b>crosshair</b> = frame centre. <b>Follow person</b> keeps the face on the crosshair.</p>
+      </section>
+
       <section class="card camera">
         <h2>Camera <span id="camState" class="pill pill-bad">offline</span></h2>
         <div class="cam-grid">
@@ -71,7 +78,9 @@
         <button id="animate" class="btn btn-anim" disabled>Wave / Animate</button>
         <button id="animateBig" class="btn btn-anim" disabled>Dance (big motion)</button>
         <button id="animateLoop" class="btn btn-anim" disabled>Loop Dance ∞</button>
-        <p class="hint">Enable required before any motion. Disable lets the arm go limp — it
+        <button id="follow" class="btn btn-follow" disabled>Follow person</button>
+        <p class="hint"><b>Follow person</b> uses the wrist camera to find a face and keeps the arm
+          pointed at it (visual servoing). Tap again or E-STOP to stop. Enable required before any motion. Disable lets the arm go limp — it
           <b>drops under gravity</b> if raised. Home is a large motion. <b>Wave</b> = small ~10&nbsp;s
           wiggle near the current pose; <b>Dance</b> = bigger ~15&nbsp;s motion (wide base sweep +
           shoulder/elbow — <b>needs clearance</b>). <b>Loop Dance</b> repeats until you press Stop

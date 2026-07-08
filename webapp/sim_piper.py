@@ -49,6 +49,11 @@ _MAX_RAD_S_AT_100 = 3.14
 GRIPPER_CMD_FULL = 70000.0      # micrometres command for a fully open gripper (== 0.07 m span)
 _GRIPPER_JOINT_MAX = 0.035      # joint7 travel (m) at full open; span is twice this
 
+# "follow the person" — the mocap person strolls so the arm has something non-trivial to track.
+# Lateral (X) motion exercises the base/yaw servo; the gentle bob (Z) exercises the tilt servo.
+PERSON_AX, PERSON_WX = 0.22, 2.0 * math.pi * 0.05     # lateral stroll: ±0.22 m @ 0.05 Hz
+PERSON_AZ, PERSON_WZ = 0.10, 2.0 * math.pi * 0.037    # height bob:     ±0.10 m @ 0.037 Hz
+
 
 class _Box(object):
     """Tiny attribute bag so callers can do msg.joint_state.joint_1 etc."""
@@ -93,8 +98,18 @@ class C_PiperInterface_V2(object):
         self._renderer = None
         self._cam = None
         self._viewer = None
-        self._frame_jpeg = None                  # latest encoded frame (bytes)
+        self._frame_jpeg = None                  # latest 3rd-person frame (bytes)
         self._last_render = 0.0
+
+        # follow-the-person: eye-in-hand wrist camera + the moving target
+        self._t0 = time.monotonic()
+        self._face_rgb = None                    # latest wrist-cam RGB (numpy) for the detector
+        self._onboard_jpeg = None                # latest wrist-cam JPEG for the UI
+        self._wrist_cam = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "wrist")
+        _pid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "person")
+        self._person_mocap = int(self.model.body_mocapid[_pid]) if _pid >= 0 else -1
+        self._person_home = (np.array(self.data.mocap_pos[self._person_mocap], dtype=float)
+                             if self._person_mocap >= 0 else None)
 
     # ----------------------------------------------------------------- lifecycle
     def ConnectPort(self, *a, **k):
@@ -159,7 +174,17 @@ class C_PiperInterface_V2(object):
             else:
                 next_t = time.monotonic()       # fell behind — don't spiral
 
+    def _move_person(self):
+        """Kinematically stroll the mocap 'person' so the follower has a moving target."""
+        if self._person_mocap < 0:
+            return
+        t = time.monotonic() - self._t0
+        x = self._person_home[0] + PERSON_AX * math.sin(PERSON_WX * t)
+        z = self._person_home[2] + PERSON_AZ * math.sin(PERSON_WZ * t)
+        self.data.mocap_pos[self._person_mocap] = (x, self._person_home[1], z)
+
     def _apply_and_step(self):
+        self._move_person()
         # slew the commanded setpoint toward the target at the speed-limited rate
         max_step = _MAX_RAD_S_AT_100 * (self._speed_pct / 100.0) * self._dt
         if self.estopped:
@@ -179,19 +204,39 @@ class C_PiperInterface_V2(object):
             except Exception:  # noqa: BLE001
                 pass
             return
+        from PIL import Image
+        import io
         try:
+            # 3rd-person view (the existing "Simulation" panel)
             self._renderer.update_scene(self.data, camera=self._cam)
             rgb = self._renderer.render()
-            from PIL import Image
-            import io
             buf = io.BytesIO()
             Image.fromarray(rgb).save(buf, format="JPEG", quality=70)
             self._frame_jpeg = buf.getvalue()
         except Exception:  # noqa: BLE001
             pass
+        try:
+            # eye-in-hand wrist view — RGB for the face detector, JPEG for the onboard panel
+            if self._wrist_cam >= 0:
+                self._renderer.update_scene(self.data, camera=self._wrist_cam)
+                wrgb = self._renderer.render()
+                self._face_rgb = wrgb.copy()
+                buf2 = io.BytesIO()
+                Image.fromarray(wrgb).save(buf2, format="JPEG", quality=70)
+                self._onboard_jpeg = buf2.getvalue()
+        except Exception:  # noqa: BLE001
+            pass
 
     def latest_frame(self):
         return self._frame_jpeg
+
+    def latest_face_frame(self):
+        """Latest wrist-cam RGB (HxWx3 numpy) for the vision detector, or None."""
+        return self._face_rgb
+
+    def latest_onboard_jpeg(self):
+        """Latest wrist-cam frame as JPEG bytes for the UI onboard panel, or None."""
+        return self._onboard_jpeg
 
     # ----------------------------------------------------------------- telemetry reads
     def _qpos_mdeg(self, i):

@@ -100,6 +100,18 @@ def api_animate():
     return _result(*robot.animate(_arg("routine", default="wave"), loop=loop))
 
 
+@app.route("/api/follow", methods=["POST"])
+def api_follow():
+    """Toggle 'follow the person' (eye-in-hand visual servoing). Body may set {on:true|false}
+    to force a state; otherwise it toggles."""
+    on = _arg("on", default=None)
+    if on in (True, "true", "True", "1", 1):
+        return _result(*robot.follow_start()) if robot.state()["mode"] != "follow" else _result(True, "already following")
+    if on in (False, "false", "False", "0", 0):
+        return _result(*robot.follow_stop())
+    return _result(*robot.follow_start())   # toggle
+
+
 @app.route("/api/jog", methods=["POST"])
 def api_jog():
     axis = _arg("axis")
@@ -140,6 +152,22 @@ def api_gripper():
 def api_sim():
     """Latest offscreen MuJoCo render (SIM mode only). Served as JPEG, like the camera."""
     frame = getattr(robot.piper, "latest_frame", lambda: None)()
+    if not frame:
+        return ("no frame", 404)
+    resp = app.response_class(frame, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+
+@app.route("/api/onboard.jpg")
+def api_onboard():
+    """Eye-in-hand view the follower servos on: the camera frame with the detected-face box +
+    centre crosshair drawn (from the vision tracker). Falls back to the raw sim wrist render."""
+    frame = None
+    if robot.tracker is not None:
+        frame = robot.tracker.annotated_jpeg()
+    if not frame:
+        frame = getattr(robot.piper, "latest_onboard_jpeg", lambda: None)()
     if not frame:
         return ("no frame", 404)
     resp = app.response_class(frame, mimetype="image/jpeg")

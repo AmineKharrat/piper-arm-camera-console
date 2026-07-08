@@ -82,6 +82,9 @@ main{display:grid;grid-template-columns:1fr 400px;gap:14px;padding:14px;max-widt
 .btn-anim{width:100%;height:42px;margin-top:8px;background:transparent;border-color:var(--accent);color:#bfe0ff}
 .btn-anim.active{background:var(--accent);color:#04121f;border-color:var(--accent)}
 .btn-anim.active::after{content:" ●";animation:blink 1s steps(2) infinite}
+.btn-follow{width:100%;height:42px;margin-top:8px;background:transparent;border-color:#36d399;color:#a9f5d6}
+.btn-follow.active{background:#36d399;color:#04121f;border-color:#36d399}
+.btn-follow.active::after{content:" ●";animation:blink 1s steps(2) infinite}
 @keyframes blink{50%{opacity:.2}}
 
 /* ---------- gripper ---------- */
@@ -94,7 +97,7 @@ figure{margin:0}
 figcaption{font-size:11px;color:var(--muted);text-align:center;margin-top:4px}
 .cam-frame{position:relative;aspect-ratio:4/3;background:#0a0d12;border:1px solid var(--line);
   border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center}
-.cam-frame img{width:100%;height:100%;object-fit:cover;display:none}
+.cam-frame img{width:100%;height:100%;object-fit:cover;display:none;transform:rotate(180deg)} /* camera mounted upside down on wrist */
 .cam-frame.live img{display:block}
 .cam-ph{position:absolute;color:#4a5566;font-size:11px;text-align:center;line-height:1.5}
 .cam-frame.live .cam-ph{display:none}
