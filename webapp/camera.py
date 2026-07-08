@@ -17,8 +17,9 @@ Grabber output (from cam_grab): /tmp/cam_color.png, /tmp/cam_depth_color.png,
 Env knobs:
   CAM_IP      camera IP (default 192.168.7.10). Re-run `./piper cam-ip` after a
               camera power-cycle (it reverts to link-local).
-  CAM_PERIOD  min seconds between saved frames in loop mode (default 1.0 = 1 fps).
-              Lower = smoother but more load on the 100 Mb/s GigE link.
+  CAM_PERIOD  min seconds between saved depth/IR frames in loop mode (default 1.0).
+              Color is always saved at the full camera frame rate (face tracking
+              needs it); this only throttles the heavy depth PNG encodes.
   CAM_FLAGS   extra cam_grab flags, space-separated (default "-ir=off" since the
               UI only shows color+depth; IR is the biggest bandwidth consumer).
 """

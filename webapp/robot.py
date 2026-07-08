@@ -22,10 +22,42 @@ Dead-man / watchdog:
     more than JOG_LEAD_DEG.
 """
 import math
+import os
 import threading
 import time
 
-from piper_sdk import C_PiperInterface_V2
+import vision
+
+# SIM=1 swaps the real CAN/piper_sdk arm for a MuJoCo simulation (see sim_piper.py) so the
+# whole console runs with no hardware. The rest of this file is identical either way.
+SIM = os.environ.get("SIM") == "1"
+if SIM:
+    from sim_piper import C_PiperInterface_V2
+else:
+    from piper_sdk import C_PiperInterface_V2
+
+
+def _percipio_source():
+    """REAL-robot frame source for the face tracker: the latest Percipio color frame.
+    Returns RGB (matching the sim source) or None if no frame yet / OpenCV missing.
+    A frame is returned ONCE (gated on file mtime): re-feeding the same stale image would
+    re-stamp the detection as fresh and make the follow servo chase an old face position.
+    cam_grab writes color at the full camera frame rate (tmp+rename, so no torn reads)."""
+    try:
+        import cv2
+        path = "/tmp/cam_color.png"
+        mt = os.path.getmtime(path)
+        if mt == _percipio_source._mtime:
+            return None
+        bgr = cv2.imread(path)
+        if bgr is None:
+            return None                # partially written file — retry next tick
+        _percipio_source._mtime = mt
+        bgr = cv2.rotate(bgr, cv2.ROTATE_180)  # camera is mounted upside down on the wrist
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    except Exception:  # noqa: BLE001
+        return None
+_percipio_source._mtime = 0.0
 
 # --- joint software limits (radians) — mirrors piper_sdk's own clamp table so the UI
 #     slider ranges match what start_sdk_joint_limit=True will enforce on the wire. ---
@@ -59,6 +91,22 @@ class RobotController(object):
     RECONNECT_EVERY = 2.0    # s — retry cadence while the CAN link is down
     CONNECT_GRACE = 1.5      # s — ignore isOk() right after (re)connect while fps warms up
     LOOP_DEADMAN = 4.0       # s — auto-stop a looping animation if the UI stops polling /api/state
+
+    # --- follow-the-person (eye-in-hand image-based visual servoing) -------------------
+    # Acquire phase: hold the pose the arm was in when follow started and sweep J1 slightly
+    # around it to find the face — never drives away from where the user left the arm.
+    # The servo then keeps the face centred.
+    FOLLOW_SEARCH_DEG = 12.0  # J1 sweep amplitude (deg) around the start pose while searching
+    FOLLOW_SEARCH_HZ = 0.08   # slow sweep (~12 s period) so the detector gets sharp frames
+    # Verified in sim (dcx/dJ1=+7.9 px/deg, dcy/dJ5=-8.5 px/deg, ~zero cross-coupling):
+    FOLLOW_TILT_JOINT = 5    # J5 (wrist pitch) tilts the view vertically, cleanly decoupled
+    FOLLOW_SIGN_YAW = -1.0   # +image-x error (face right) -> decrease J1 to recentre
+    FOLLOW_SIGN_TILT = 1.0   # +image-y error (face low)  -> increase J5 to recentre
+    FOLLOW_KP_YAW = 24.0     # deg per unit normalised x-error (error in [-0.5, 0.5])
+    FOLLOW_KP_TILT = 24.0    # deg per unit normalised y-error
+    FOLLOW_DEADBAND = 0.045  # normalised image error inside which we don't move (anti-jitter)
+    FOLLOW_LEAD_DEG = 2.5    # max target step per control tick (bounds chase speed/overshoot)
+    FOLLOW_LOSS = 2.5        # s without a fresh face -> re-acquire (tolerates several missed detections)
     # --- Animation routines: each oscillates around the pose captured at start and settles back.
     #     Each joint entry is (amp_deg, phase_rad, kind): 'sine' = bipolar swing about the base;
     #     'bump' = unipolar 0->amp->0 (sign of amp picks direction) so a joint biased toward a limit
@@ -107,12 +155,28 @@ class RobotController(object):
         self._anim_loop = False       # repeat the routine until stopped
         self._last_state_poll = 0.0   # monotonic time of last /api/state (loop dead-man)
 
+        # --- follow-the-person ---
+        self.tracker = None           # vision.FaceTracker (started in start())
+        self._follow_acquired = False  # True once a face is seen (servo phase); else acquire phase
+        self._face_locked = False     # latest: is a fresh face currently tracked?
+        self._face_ex = 0.0           # latest normalised image x-error (for UI/telemetry)
+        self._face_ey = 0.0           # latest normalised image y-error
+        self._follow_seen_ts = 0.0    # ts of the last detection the servo consumed
+        self._follow_pose = [0.0] * 6  # pose captured at follow_start (acquire/search centre)
+        self._follow_t0 = 0.0         # monotonic start of follow (search sweep phase)
+
         self._running = False
         self._thread = None
 
     # ------------------------------------------------------------------ lifecycle
     def start(self):
         self._connect()
+        # Face tracker: SIM pulls the MuJoCo wrist-cam render; REAL reads the Percipio frame.
+        # Same detector either way (see vision.py). It runs continuously so the onboard panel
+        # always shows what the camera sees; the follow mode consumes its output.
+        source = ((lambda: self.piper.latest_face_frame()) if SIM else _percipio_source)
+        self.tracker = vision.FaceTracker(source)
+        self.tracker.start()
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="piper-control", daemon=True)
         self._thread.start()
@@ -126,7 +190,10 @@ class RobotController(object):
                     start_sdk_joint_limit=True,
                     start_sdk_gripper_limit=True,
                 )
-                self.piper.ConnectPort()
+                # piper_init=False: skip the connect-time query burst (0x472/0x4AF). The arm
+                # firmware has hung when hit with these repeatedly (esp. during its own boot),
+                # and the app uses its own limits table, so the queries buy nothing.
+                self.piper.ConnectPort(piper_init=False)
                 time.sleep(0.4)
                 with self._lock:
                     self.connected = True
@@ -155,7 +222,7 @@ class RobotController(object):
             self.piper = C_PiperInterface_V2(
                 self._can_name, start_sdk_joint_limit=True, start_sdk_gripper_limit=True,
             )
-            self.piper.ConnectPort()
+            self.piper.ConnectPort(piper_init=False)   # see _connect: no query burst
             self._connect_time = time.monotonic()
         except Exception as e:  # noqa: BLE001
             self.error = "reconnect failed: %s" % e
@@ -167,6 +234,8 @@ class RobotController(object):
         t = self._thread
         if t is not None:
             t.join(timeout=1.0)
+        if self.tracker is not None:
+            self.tracker.stop()
 
     # ------------------------------------------------------------------ telemetry helpers
     def _read_joints_deg(self):
@@ -278,6 +347,12 @@ class RobotController(object):
                         tg[j - 1] = _clamp(self._anim_base[j - 1] + off, lo, hi)
                     self.targets_deg = tg
                 motion = True
+        elif self.mode == "follow":
+            if (t - self._last_state_poll) > self.LOOP_DEADMAN:
+                # console stopped polling (tab closed / network lost) -> stop safely.
+                self.mode = "idle"
+            else:
+                motion = self._follow_step(t)
         elif self._active_jogs:
             self.mode = "jog"
             for axis, _dl in self._active_jogs.items():
@@ -321,7 +396,7 @@ class RobotController(object):
         with self._lock:
             if not self.enabled or self.estopped:
                 return False, "not enabled"
-            if self.mode in ("home", "animate"):
+            if self.mode in ("home", "animate", "follow"):
                 return False, "busy (%s)" % self.mode
             self._jog_dir[axis] = 1 if direction >= 0 else -1
             self._active_jogs[axis] = time.monotonic() + self.JOG_DEADMAN
@@ -340,6 +415,8 @@ class RobotController(object):
         with self._lock:
             if not self.enabled or self.estopped:
                 return False, "not enabled"
+            if self.mode in ("animate", "follow"):
+                return False, "busy (%s)" % self.mode
             self._active_jogs.clear()
             self.mode = "home"
             self._home_deadline = time.monotonic() + self.HOME_TIMEOUT
@@ -361,8 +438,8 @@ class RobotController(object):
                 return True, "animation stopped"
             if not self.enabled or self.estopped:
                 return False, "not enabled"
-            if self.mode == "home":
-                return False, "homing"
+            if self.mode in ("home", "follow"):
+                return False, "busy (%s)" % self.mode
             self._active_jogs.clear()
             self._anim_base = list(self.joints_deg)
             self._anim_start = time.monotonic()
@@ -371,6 +448,88 @@ class RobotController(object):
             self._anim_loop = bool(loop)
             self.mode = "animate"
         return True, ("looping: %s" % routine if loop else "animating: %s" % routine)
+
+    # ------------------------------------------------------------------ follow-the-person
+    def _follow_step(self, t):
+        """One IBVS control step. While no face is seen, sweep J1 slowly around the pose
+        captured at follow_start to acquire it; once a face is tracked, keep it centred with
+        a proportional servo on the normalised image error (J1 = horizontal pan,
+        FOLLOW_TILT_JOINT = vertical tilt).
+        Always returns True (follow continuously emits a setpoint; on loss it re-acquires)."""
+        face = self.tracker.latest() if self.tracker else None
+        fresh = bool(face and (time.time() - face["ts"]) <= self.FOLLOW_LOSS)
+        self._face_locked = fresh
+        if not fresh:
+            # lost / not yet acquired -> small J1 sweep around the follow-start pose
+            self._follow_acquired = False
+            self._face_ex = self._face_ey = 0.0
+            tg = list(self._follow_pose)
+            lo1, hi1 = LIMITS_DEG[1]
+            sweep = self.FOLLOW_SEARCH_DEG * math.sin(
+                2.0 * math.pi * self.FOLLOW_SEARCH_HZ * (t - self._follow_t0))
+            tg[0] = _clamp(tg[0] + sweep, lo1, hi1)
+            self.targets_deg = tg
+            return True
+
+        # One servo step per camera frame, not per 50 Hz tick: between frames the error is
+        # stale (the arm already moved), so re-applying it would multiply the effective gain
+        # by CONTROL_HZ/frame_rate (50x at the real cam's 1 Hz) and overshoot past the face.
+        if face["ts"] == self._follow_seen_ts:
+            return True                          # no new measurement — hold the last target
+        self._follow_seen_ts = face["ts"]
+
+        W, H = face["W"], face["H"]
+        ex = (face["cx"] - W / 2.0) / W          # normalised x-error in [-0.5, 0.5]
+        ey = (face["cy"] - H / 2.0) / H          # normalised y-error
+        self._face_ex, self._face_ey = ex, ey
+        self._follow_acquired = True
+
+        # proportional law with a centre deadband, bounded step per tick (caps chase speed)
+        d_yaw = 0.0 if abs(ex) < self.FOLLOW_DEADBAND else self.FOLLOW_SIGN_YAW * self.FOLLOW_KP_YAW * ex
+        d_tilt = 0.0 if abs(ey) < self.FOLLOW_DEADBAND else self.FOLLOW_SIGN_TILT * self.FOLLOW_KP_TILT * ey
+        d_yaw = _clamp(d_yaw, -self.FOLLOW_LEAD_DEG, self.FOLLOW_LEAD_DEG)
+        d_tilt = _clamp(d_tilt, -self.FOLLOW_LEAD_DEG, self.FOLLOW_LEAD_DEG)
+
+        base = list(self.joints_deg)             # hold all joints at measured...
+        lo1, hi1 = LIMITS_DEG[1]
+        ti = self.FOLLOW_TILT_JOINT - 1
+        lot, hit = LIMITS_DEG[self.FOLLOW_TILT_JOINT]
+        base[0] = _clamp(base[0] + d_yaw, lo1, hi1)        # ...then pan + tilt toward the face
+        base[ti] = _clamp(base[ti] + d_tilt, lot, hit)
+        self.targets_deg = base
+        return True
+
+    def follow_start(self):
+        """Toggle 'follow the person'. Acquires the face with the eye-in-hand camera by
+        sweeping slightly around the CURRENT pose, then keeps it centred. Pressing again
+        (or E-STOP / Disable) stops it (freezing at the current pose). Refuses unless
+        enabled and vision is available; blocked while homing/animating."""
+        with self._lock:
+            if self.mode == "follow":
+                self.mode = "idle"               # toggle off -> stop edge freezes the pose
+                return True, "follow stopped"
+            if not self.enabled or self.estopped:
+                return False, "not enabled"
+            if self.mode in ("home", "animate"):
+                return False, "busy (%s)" % self.mode
+            if not (self.tracker and self.tracker.available):
+                return False, "vision unavailable (OpenCV/cascade missing)"
+            self._active_jogs.clear()
+            self._follow_pose = list(self.joints_deg)   # search around where the arm is NOW
+            self._follow_t0 = time.monotonic()
+            self._follow_acquired = False
+            self._face_locked = False
+            self._face_ex = self._face_ey = 0.0
+            self._follow_seen_ts = 0.0
+            self._last_state_poll = time.monotonic()   # prime the loop dead-man
+            self.mode = "follow"
+        return True, "following person"
+
+    def follow_stop(self):
+        with self._lock:
+            if self.mode == "follow":
+                self.mode = "idle"
+        return True, "ok"
 
     def set_speed(self, pct):
         try:
@@ -394,15 +553,18 @@ class RobotController(object):
         return True, "ok"
 
     def enable(self):
-        """Enable (or recover from E-STOP). Retries EnablePiper for ENABLE_TIMEOUT, then
-        snaps targets to the measured pose so nothing jumps on the next command."""
+        """Enable (or recover from E-STOP). Always sends a resume FIRST: the arm firmware can
+        latch into E-STOP (0x2A1 arm_status=0x01) from a previous run — it survives an app
+        restart, pins ctrl_mode in STANDBY, and silently drops every JointCtrl while telemetry
+        keeps streaming (looks 'enabled & healthy' but won't move — bitten 3x). Resume is a
+        harmless no-op when not estopped. Then retries EnablePiper for ENABLE_TIMEOUT and snaps
+        targets to the measured pose so nothing jumps on the next command."""
         with self._lock:
-            if self.estopped:
-                try:
-                    self.piper.EmergencyStop(0x02)  # resume
-                except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(0.05)
+            try:
+                self.piper.EmergencyStop(0x02)  # resume — clears any firmware E-STOP latch
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.05)
         ok = False
         deadline = time.monotonic() + self.ENABLE_TIMEOUT
         while time.monotonic() < deadline:
@@ -459,12 +621,21 @@ class RobotController(object):
         with self._lock:
             self._last_state_poll = time.monotonic()   # heartbeat for the looping-animation dead-man
             return {
+                "sim": SIM,
                 "connected": self.connected,
                 "enabled": self.enabled,
                 "estopped": self.estopped,
                 "mode": self.mode,
                 "anim": (self._anim_name if self.mode == "animate" else None),
                 "anim_loop": (self._anim_loop if self.mode == "animate" else False),
+                "vision": bool(self.tracker and self.tracker.available),
+                "follow": {
+                    "active": self.mode == "follow",
+                    "locked": self._face_locked if self.mode == "follow" else False,
+                    "acquired": self._follow_acquired if self.mode == "follow" else False,
+                    "ex": round(self._face_ex, 3),
+                    "ey": round(self._face_ey, 3),
+                },
                 "error": self.error,
                 "can_fps": round(self.can_fps, 1),
                 "joints": [round(v, 2) for v in self.joints_deg],

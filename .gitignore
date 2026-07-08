@@ -15,3 +15,6 @@ cam_*.png
 # OS / editor
 .DS_Store
 *.swp
+
+# Vendored MuJoCo sim model (32M assets) — fetch per-machine (see README)
+webapp/sim_model/

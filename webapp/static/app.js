@@ -6,6 +6,8 @@
 const JOG_TICK_MS = 120;     // resend cadence while a jog button is held (< server dead-man)
 const POLL_MS = 100;         // 10 Hz telemetry
 const CAM_MS = 500;          // camera frame refresh
+const SIM_MS = 100;          // MuJoCo sim render refresh (10 Hz)
+const ONBOARD_MS = 100;      // eye-in-hand onboard view refresh (10 Hz)
 
 const $ = (id) => document.getElementById(id);
 const NJ = 6;
@@ -132,12 +134,15 @@ function render(s) {
   // button availability
   const move = canMove();
   const animating = s.mode === "animate";
-  rows.forEach((r) => { r.neg.disabled = !move || animating; r.pos.disabled = !move || animating; });
-  $("home").disabled = !move || animating;
-  // while animating, only the active routine's button stays live (as a Stop); the others lock out
-  setAnimBtn($("animate"), "wave", false, "Wave / Animate", move, animating, s.anim, s.anim_loop);
-  setAnimBtn($("animateBig"), "dance", false, "Dance (big motion)", move, animating, s.anim, s.anim_loop);
-  setAnimBtn($("animateLoop"), "dance", true, "Loop Dance ∞", move, animating, s.anim, s.anim_loop);
+  const following = s.mode === "follow";
+  const busy = animating || following;   // a self-driving mode owns the arm -> lock manual controls
+  rows.forEach((r) => { r.neg.disabled = !move || busy; r.pos.disabled = !move || busy; });
+  $("home").disabled = !move || busy;
+  // while a routine runs, only its own button stays live (as a Stop); the others lock out
+  setAnimBtn($("animate"), "wave", false, "Wave / Animate", move, busy, s.anim, s.anim_loop);
+  setAnimBtn($("animateBig"), "dance", false, "Dance (big motion)", move, busy, s.anim, s.anim_loop);
+  setAnimBtn($("animateLoop"), "dance", true, "Loop Dance ∞", move, busy, s.anim, s.anim_loop);
+  setFollowBtn($("follow"), s, move, animating, following);
   $("gripper").disabled = !move;
   $("gripOpen").disabled = !move;
   $("gripClose").disabled = !move;
@@ -147,6 +152,16 @@ function render(s) {
   const sp = $("speed");
   sp.max = s.speed_cap; sp.min = s.speed_min;
   if (document.activeElement !== sp) { sp.value = s.speed_pct; $("speedVal").textContent = s.speed_pct; }
+
+  // sim view (MuJoCo) — panel only appears when the backend is running in SIM mode
+  $("simCard").classList.toggle("hidden", !s.sim);
+
+  // onboard (eye-in-hand) view + face-tracking state — appears when vision is available
+  $("onboardCard").classList.toggle("hidden", !s.vision);
+  const fo = s.follow || {};
+  if (following && fo.locked) setPill($("faceState"), true, "tracking");
+  else if (following) setPill($("faceState"), false, "searching…");
+  else setPill($("faceState"), false, "idle");
 
   // camera availability
   if (s.camera) updateCam(s.camera);
@@ -170,6 +185,14 @@ function setAnimBtn(btn, name, loop, label, move, animating, which, whichLoop) {
   btn.classList.toggle("active", active);
 }
 
+function setFollowBtn(btn, s, move, animating, following) {
+  // stays live while following (so it acts as Stop); otherwise needs move + vision + no other mode
+  btn.disabled = following ? false : (!move || animating || !s.vision);
+  btn.textContent = following ? "Stop following" : "Follow person";
+  btn.classList.toggle("active", following);
+  btn.title = s.vision ? "" : "vision unavailable (OpenCV/cascade not installed)";
+}
+
 // ----------------------------------------------------------------- camera
 function updateCam(cam) {
   const anyLive = (cam.color && cam.color.available) || (cam.depth && cam.depth.available);
@@ -180,6 +203,14 @@ function updateCam(cam) {
 function toggleCam(imgId, on) {
   const frame = $(imgId).closest(".cam-frame");
   frame.classList.toggle("live", !!on);
+}
+function refreshSim() {
+  if (!st || !st.sim) return;
+  $("simView").src = "/api/sim.jpg?t=" + Date.now();
+}
+function refreshOnboard() {
+  if (!st || !st.vision) return;
+  $("onboardView").src = "/api/onboard.jpg?t=" + Date.now();
 }
 function refreshCam() {
   if (!st || !st.camera) return;
@@ -215,6 +246,12 @@ function init() {
   $("animate").addEventListener("click", () => post("/api/animate", { routine: "wave" }));
   $("animateBig").addEventListener("click", () => post("/api/animate", { routine: "dance" }));
   $("animateLoop").addEventListener("click", () => post("/api/animate", { routine: "dance", loop: true }));
+  $("follow").addEventListener("click", () => {
+    // stopping is always safe; starting drives to a look pose first (a larger motion)
+    if (st && st.mode === "follow") { post("/api/follow"); return; }
+    if (confirm("Follow person moves the arm to a look-out pose, then tracks a face with the wrist camera. Clear the workspace and keep a hand on E-STOP.\n\nContinue?"))
+      post("/api/follow");
+  });
 
   const sp = $("speed");
   sp.addEventListener("input", () => { $("speedVal").textContent = sp.value; });
@@ -236,6 +273,8 @@ function init() {
   poll();
   setInterval(poll, POLL_MS);
   setInterval(refreshCam, CAM_MS);
+  setInterval(refreshSim, SIM_MS);
+  setInterval(refreshOnboard, ONBOARD_MS);
 }
 
 document.addEventListener("DOMContentLoaded", init);
